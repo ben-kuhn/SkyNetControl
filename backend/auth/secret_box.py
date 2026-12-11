@@ -7,8 +7,8 @@ from the dump — a fresh deploy with the same DB resumes authenticated
 outbound calls under the operator's identity.
 
 Design:
-- AES-256-GCM via cryptography.hazmat (pulled in transitively by
-  python-jose[cryptography], already a runtime dep).
+- AES-256-GCM via cryptography.hazmat (pulled in by pyjwt[crypto],
+  already a runtime dep).
 - 32-byte key derived from the JWT signing secret via HKDF-SHA256 with a
   fixed salt and `info="skynetcontrol-app-config-encryption-v1"` for
   domain separation from any other key the JWT secret might later seed.

@@ -13,7 +13,7 @@ import secrets
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from jose import JWTError, jwt
+import jwt
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -217,7 +217,7 @@ def decode_recovery_token(token: str, settings: Settings) -> RecoveryPrincipal |
     """
     try:
         payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
-    except JWTError:
+    except jwt.PyJWTError:
         return None
     if payload.get("type") != "recovery":
         return None

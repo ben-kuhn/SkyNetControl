@@ -49,7 +49,8 @@ python.pkgs.buildPythonApplication {
     pydantic
     pydantic-settings
     authlib
-    python-jose
+    pyjwt
+    cryptography
     httpx
     anthropic
     jinja2

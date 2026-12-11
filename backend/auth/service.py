@@ -7,7 +7,7 @@ from typing import Protocol
 from urllib.parse import urlparse
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 
 from backend.auth.providers import (
     FIXED_PROVIDERS,
@@ -58,7 +58,7 @@ def decode_access_token(token: str, settings: Settings) -> dict | None:
     try:
         payload = jwt.decode(token, settings.jwt_secret_key, algorithms=[settings.jwt_algorithm])
         return payload
-    except JWTError:
+    except jwt.PyJWTError:
         return None
 
 

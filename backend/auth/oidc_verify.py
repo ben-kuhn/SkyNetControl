@@ -21,11 +21,14 @@ Scope:
   everyday sign-in, _SetupSession for the wizard, _TestSession for the
   admin test flow.
 """
+import base64
+import hashlib
+import hmac
 import logging
 from datetime import datetime, timedelta, timezone
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 
 from backend.auth.service import _ssrf_guard_discovery_url_async
 
@@ -43,6 +46,54 @@ _JWKS_CACHE_MAX = 64
 # explicitly excludes "none" (signature-bypass) and HMAC (which would
 # require a shared secret and shouldn't appear on a public OIDC JWKS).
 _ALLOWED_ALGS = {"RS256", "RS384", "RS512", "ES256", "ES384", "ES512", "PS256", "PS384", "PS512"}
+
+# at_hash uses the same hash as the JWT's signing algorithm (OpenID
+# Connect Core 3.1.3.6), keyed by the algorithm's numeric suffix.
+_AT_HASH_FUNCS = {
+    "256": hashlib.sha256,
+    "384": hashlib.sha384,
+    "512": hashlib.sha512,
+}
+
+
+def _get_unverified_claims(token: str) -> dict:
+    """Return a token's claims without verifying its signature or claims.
+
+    PyJWT has no ``get_unverified_claims`` equivalent, so decode with every
+    verification step disabled. Only used to read Microsoft's ``tid`` claim
+    before the signature is checked below against the IdP's JWKS.
+    """
+    return jwt.decode(
+        token,
+        options={
+            "verify_signature": False,
+            "verify_exp": False,
+            "verify_nbf": False,
+            "verify_iat": False,
+            "verify_aud": False,
+            "verify_iss": False,
+            "verify_sub": False,
+            "verify_jti": False,
+        },
+    )
+
+
+def _at_hash_matches(at_hash: object, access_token: str | None, alg: str) -> bool:
+    """Validate an id_token's ``at_hash`` claim (OIDC Core 3.1.3.6).
+
+    PyJWT doesn't validate ``at_hash``, unlike python-jose, so keep the
+    check explicitly. A token that carries the claim must be paired with
+    the matching access_token; otherwise a token from one flow could be
+    replayed with another flow's access_token.
+    """
+    if access_token is None or not isinstance(at_hash, str):
+        return False
+    hash_fn = _AT_HASH_FUNCS.get(alg[-3:])
+    if hash_fn is None:
+        return False
+    digest = hash_fn(access_token.encode("ascii")).digest()
+    expected = base64.urlsafe_b64encode(digest[: len(digest) // 2]).decode("ascii").rstrip("=")
+    return hmac.compare_digest(at_hash, expected)
 
 
 async def _fetch_jwks(jwks_uri: str) -> list[dict] | None:
@@ -131,7 +182,7 @@ async def verify_id_token(
 
     try:
         header = jwt.get_unverified_header(id_token)
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         logger.warning("verify_id_token: malformed token header: %s", exc)
         return None
 
@@ -169,9 +220,9 @@ async def verify_id_token(
     resolved_issuer = expected_issuer
     if "{tenantid}" in expected_issuer or "{tenant_id}" in expected_issuer:
         try:
-            unverified = jwt.get_unverified_claims(id_token)
+            unverified = _get_unverified_claims(id_token)
             tid = unverified.get("tid", "")
-        except JWTError as exc:
+        except jwt.PyJWTError as exc:
             logger.warning("verify_id_token: malformed claims: %s", exc)
             return None
         if not tid:
@@ -184,20 +235,23 @@ async def verify_id_token(
         try:
             claims = jwt.decode(
                 id_token,
-                key,
+                # PyJWT takes a JWK as a PyJWK object; python-jose accepted
+                # the raw JWKS dict. Convert inside the try so a malformed
+                # key from the IdP fails this candidate, not the request.
+                jwt.PyJWK(key, algorithm=alg),
                 algorithms=[alg],
                 audience=expected_audience,
                 issuer=resolved_issuer,
-                access_token=access_token,
-                # python-jose validates exp/nbf/iat by default; aud/iss
-                # are validated when the arguments are passed; at_hash
-                # is validated when access_token is given AND the token
-                # carries the claim.
+                # PyJWT validates exp/nbf/iat by default; aud/iss are
+                # validated when the arguments are passed.
             )
-        except JWTError as exc:
+        except jwt.PyJWTError as exc:
             last_exc = exc
             continue
-        # python-jose doesn't validate nonce — do it manually so a
+        if "at_hash" in claims and not _at_hash_matches(claims["at_hash"], access_token, alg):
+            last_exc = jwt.InvalidTokenError("at_hash mismatch")
+            continue
+        # Neither library validates nonce — do it manually so a
         # replayed id_token from a prior sign-in can't be accepted.
         if expected_nonce:
             if claims.get("nonce") != expected_nonce:

@@ -1,8 +1,8 @@
 """Tests for the OIDC id_token verifier.
 
-Generates an RSA keypair per-test, signs a JWT with python-jose under
-RS256, and exercises the verifier against the resulting token. Network
-is mocked at the JWKS-fetch boundary so no real OIDC provider is hit.
+Generates an RSA keypair per-test, signs a JWT with PyJWT under RS256,
+and exercises the verifier against the resulting token. Network is
+mocked at the JWKS-fetch boundary so no real OIDC provider is hit.
 """
 import base64
 from unittest.mock import AsyncMock, patch
@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+import jwt
 
 from backend.auth import oidc_verify
 
@@ -85,7 +85,7 @@ async def test_verify_happy_path():
 async def test_verify_rejects_alg_none():
     """`alg: none` (the classic signature-bypass) must be refused outright,
     even before signature verification — the JWKS allowlist excludes it."""
-    # Manually craft an alg=none token. python-jose won't sign one for us.
+    # Manually craft an alg=none token. PyJWT won't sign one for us.
     header = base64.urlsafe_b64encode(b'{"alg":"none","typ":"JWT","kid":"test-key-1"}').decode().rstrip("=")
     body = base64.urlsafe_b64encode(b'{"iss":"https://idp.example.com","aud":"test-client","sub":"u"}').decode().rstrip("=")
     token = f"{header}.{body}."
@@ -187,8 +187,8 @@ def _compute_at_hash(access_token: str) -> str:
 @pytest.mark.asyncio
 async def test_verify_at_hash_requires_access_token():
     """An id_token carrying at_hash (Google does) needs the access_token
-    threaded through, or jose refuses it. Regression for the prod log
-    "No access_token provided to compare against at_hash claim."
+    threaded through, or the verifier refuses it. Regression for the prod
+    log "No access_token provided to compare against at_hash claim."
     """
     private_pem, jwk = _make_rsa_jwk()
     access_token = "the-real-access-token"
@@ -203,7 +203,7 @@ async def test_verify_at_hash_requires_access_token():
         },
     )
 
-    # Without access_token → jose raises, verifier returns None.
+    # Without access_token → verifier returns None.
     with patch.object(oidc_verify, "_fetch_jwks", new=AsyncMock(return_value=[jwk])):
         claims = await oidc_verify.verify_id_token(
             token,
